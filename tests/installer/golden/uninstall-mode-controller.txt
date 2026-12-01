@@ -1,0 +1,8 @@
+exit: 1
+---
+["helm", "version", "--short"]
+["kubectl", "cluster-info"]
+["docker", "info"]
+["helm", "list", "--all-namespaces", "--deployed", "--failed", "--pending", "--superseded", "--uninstalling", "-o", "json"]
+["helm", "get", "values", "mlrun-ce-controller", "--namespace", "controller", "-o", "json"]
+["helm", "get", "values", "mlrun-ce", "--namespace", "team-a", "-o", "json"]

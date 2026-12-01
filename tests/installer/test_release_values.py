@@ -265,6 +265,16 @@ def test_an_upgrade_that_changes_nothing_removes_a_stale_changes_file(
     assert settings.value_changes == 0
 
 
+def test_the_mode_file_is_not_reported_as_unset_on_an_upgrade(settings):
+    settings.mode = "controller"
+    settings.mode_values = {"mlrun": {"enabled": False}, "kafka": {"enabled": False}}
+    settings.previous_values = {"mlrun": {"enabled": False}, "kafka": {"enabled": False}}
+
+    keys = {change["key"] for change in release_values.value_changes(settings)}
+
+    assert not keys & {"mlrun.enabled", "kafka.enabled"}
+
+
 def test_migrations_run_on_the_upgrade_that_asks_and_are_off_in_the_saved_file(
     upgrade, settings, capture_logs
 ):

@@ -1,0 +1,4 @@
+# A stand-in for the published chart in the golden suite: only what --mode reads from it.
+apiVersion: v1
+name: mlrun-ce
+version: 0.12.0

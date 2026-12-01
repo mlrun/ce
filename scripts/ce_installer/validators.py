@@ -26,7 +26,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from .cluster import chart_app_version, effective_context
 from .console import die, log_error, log_info, log_warn
-from .helm_ops import README_URL, _lookup, _values_file_contents
+from .helm_ops import README_URL, _lookup, _values_file_contents, merge_values
 from .settings import (
     DEFAULT_DOCKER_SERVER,
     MIN_HELM_VERSION,
@@ -35,6 +35,7 @@ from .settings import (
     NODEPORTS,
     RECOMMENDED_K8S_VERSION,
     Settings,
+    default_nodeport,
 )
 from .shell import docker_available, helm, kubectl, run
 
@@ -278,6 +279,10 @@ def _nodeport_keys_in_use(settings: Settings, user_values: dict) -> List[str]:
         off |= {key for key in NODEPORTS if key.startswith("kube-prometheus-stack.")}
     if settings.disable_model_monitoring:
         off.add("timescaledb.service.nodePort")
+    if settings.mode == "app":
+        # The app file turns some components off, and their ports with them.
+        off |= {key for key in NODEPORTS
+                if _lookup(user_values, key.split(".")[0] + ".enabled") is False}  # fmt: skip
     keys = []
     for key in NODEPORTS:
         service_type = _lookup(user_values, key.rsplit(".", 1)[0] + ".type")
@@ -301,11 +306,13 @@ def resolve_nodeport_conflicts(settings: Settings) -> bool:
     """
     held = nodeports_held_elsewhere(settings)
     user_values = _values_file_contents(settings)
-    keys = _nodeport_keys_in_use(settings, user_values)
+    keys = _nodeport_keys_in_use(settings, merge_values(settings.mode_values, user_values))
 
     def port_of(key: str) -> int:
         chosen = _lookup(user_values, key)
-        return int(chosen) if chosen else settings.node_ports.get(key, NODEPORTS[key])
+        if chosen:
+            return int(chosen)
+        return settings.node_ports.get(key, default_nodeport(settings, key))
 
     taken = set(held) | {port_of(key) for key in keys}
     refused = moved = 0
@@ -452,6 +459,11 @@ def run_validators(settings: Settings) -> None:
     the NodePorts the -f file. All warn and continue, except a busy NodePort set in -f."""
     log_info("Running the remaining pre-install validators...")
     validate_k8s_version(settings)
+    if settings.mode == "controller":
+        # No registry, Ingress or NodePorts: those are the apps'.
+        validate_node_capacity(settings)
+        log_info("Pre-install validation passed.")
+        return
     validate_registry_auth(settings)
     validate_ingress_controller(settings)
     ports_ok = resolve_nodeport_conflicts(settings)
