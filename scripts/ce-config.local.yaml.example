@@ -16,6 +16,10 @@
 installer:
   # docker-desktop, kind-<cluster> or minikube; blank = the current context (KUBE_CONTEXT)
   kubeContext: docker-desktop
+  # full = one release; controller / app / controller+app = a multi-namespace install,
+  # see "Multi-namespace install" in scripts/README.md (INSTALL_MODE)
+  mode: full
+  controllerNamespace: controller   # the controller release's namespace (CONTROLLER_NAMESPACE)
   namespace: mlrun             # NAMESPACE
   releaseName: mlrun-ce        # RELEASE_NAME
   # auto = detect it (minikube ip, Docker Desktop's localhost, a node IP); or pin an IP or

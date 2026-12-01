@@ -87,6 +87,8 @@ COMPONENT_KEYS: Dict[str, Tuple[str, ...]] = {
 
 def build_set_flags(settings: Settings) -> List[str]:
     """Compose the --set flags. Order is part of the contract the differential tests pin."""
+    if settings.mode == "controller":
+        return controller_set_flags(settings)
     flags: List[str] = []
 
     # Pure -f-only mode (no --config) stays fully self-contained — the run never resolved
@@ -165,7 +167,22 @@ def build_set_flags(settings: Settings) -> List[str]:
     # migrations again; migration_set_flags turns them on for the one run that asks.
     flags += ["--set", "mlrunMigrations.enabled=false"]
 
+    if settings.mode == "app":
+        # The app file hard-codes both namespaces; these are the ones this run uses.
+        flags += ["--set", f"spark-operator.spark.jobNamespaces[0]={settings.namespace}"]
+        flags += ["--set", f"kafka.rbac.operatorNamespace={settings.controller_namespace}"]
+        flags += ["--set", "installerMode=app"]
+
     return flags
+
+
+def controller_set_flags(settings: Settings) -> List[str]:
+    """The controller has no registry, images, UI or NodePorts: only the OTel operator."""
+    flags: List[str] = []
+    if settings.enable_otel_operator or settings.otel_set_by_cli:
+        enabled = str(settings.enable_otel_operator).lower()
+        flags += ["--set", f"opentelemetry-operator.enabled={enabled}"]
+    return [*flags, "--set", "installerMode=controller"]
 
 
 def migration_set_flags(settings: Settings) -> List[str]:
@@ -506,11 +523,16 @@ def build_helm_install_command(settings: Settings, installer_values: str = "") -
         "--timeout",
         settings.helm_timeout,
     )
+    if settings.mode_values_file:
+        cmd += ["--values", settings.mode_values_file]
     if settings.values_file:
         cmd += ["--values", settings.values_file]
     if installer_values:
         cmd += ["--values", installer_values]
     cmd += migration_set_flags(settings)
+    if settings.mode == "app":
+        # The CRDs are the controller's; an app release must not take them over.
+        cmd.append("--skip-crds")
     if settings.ce_version and not settings.chart_path:
         cmd += ["--version", settings.ce_version]
     elif settings.devel and not settings.chart_path:
@@ -537,6 +559,7 @@ def dry_run_exclusions(settings: Settings) -> List[str]:
     """
     if (
         settings.disable_system_monitoring
+        or settings.mode in ("controller", "app")
         or helm(settings, "status", settings.release_name, "--namespace", settings.namespace).ok
         or kubectl(settings, "get", "crd", PROMETHEUS_CRD).ok
     ):

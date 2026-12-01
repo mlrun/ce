@@ -113,7 +113,59 @@ CASES = [
     "--dry-rnu",
     # A single-dash option following an optional-value flag is an option, not the value.
     "--dry-run --enable-ingress -f tests/installer/fixtures/values.yaml",
+    # Multi-namespace installs. The cluster state each needs is in MODE_ENV below.
+    "--dry-run --mode controller",
+    "--dry-run --mode app",
+    "--dry-run --mode app --controller-namespace platform",
+    "NAMESPACE=team-b --dry-run --mode app",
+    "--dry-run --mode controller+app",
+    "--mode controller",
+    "--dry-run --mode bogus",
+    "NAMESPACE=controller --dry-run --mode app",
+    "uninstall --mode controller",
 ]
+
+_CONTROLLER = {"name": "mlrun-ce-controller", "namespace": "controller", "chart": "mlrun-ce-0.12.0"}
+_APP = {"name": "mlrun-ce", "namespace": "team-a", "chart": "mlrun-ce-0.12.0"}
+_MODES = json.dumps({"mlrun-ce-controller": "controller", "mlrun-ce": "app"})
+# Cluster state for the multi-namespace cases, too structured for a KEY=VALUE token.
+MODE_ENV = {
+    # A controller is installed.
+    "--dry-run --mode app": {
+        "STUB_CRDS_EXIST": "1",
+        "STUB_HELM_LIST": json.dumps([_CONTROLLER]),
+        "STUB_RELEASE_MODES": _MODES,
+    },
+    # The controller is somewhere else than --controller-namespace says.
+    "--dry-run --mode app --controller-namespace platform": {
+        "STUB_CRDS_EXIST": "1",
+        "STUB_HELM_LIST": json.dumps([_CONTROLLER]),
+        "STUB_RELEASE_MODES": _MODES,
+    },
+    # A second app namespace: team-a holds the default NodePorts, so team-b's move.
+    "NAMESPACE=team-b --dry-run --mode app": {
+        "STUB_CRDS_EXIST": "1",
+        "STUB_HELM_LIST": json.dumps([_CONTROLLER, {**_APP, "name": "mlrun-ce-a"}]),
+        "STUB_RELEASE_MODES": json.dumps(
+            {"mlrun-ce-controller": "controller", "mlrun-ce-a": "app"}
+        ),
+        "STUB_NODEPORTS": (
+            "team-a/mlrun-jupyter/mlrun-ce-a 30040\nteam-a/mlrun-ui/mlrun-ce-a 30060\n"
+        ),
+    },
+    # An upgrade of the controller: its crds/ are applied before helm.
+    "--mode controller": {
+        "STUB_RELEASE_EXISTS": "1",
+        "STUB_CRDS_EXIST": "1",
+        "STUB_HELM_LIST": json.dumps([_CONTROLLER]),
+        "STUB_RELEASE_MODES": _MODES,
+    },
+    # App releases still use the controller.
+    "uninstall --mode controller": {
+        "STUB_HELM_LIST": json.dumps([_CONTROLLER, _APP]),
+        "STUB_RELEASE_MODES": _MODES,
+    },
+}
 
 
 def slugify(args):
@@ -154,6 +206,7 @@ def run_case(args, tmp_path):
     env = {key: value for key, value in os.environ.items() if not key.startswith("STUB_")}
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
     env["STUB_LOG"] = str(log)
+    env["STUB_CHART_DIR"] = str(Path(__file__).parent / "fixtures" / "chart")
     generated = tmp_path / "mlrun-ce-values.yaml"
     env["GENERATED_VALUES_FILE"] = str(generated)
     env["INSTALL_LOG_FILE"] = str(tmp_path / "mlrun-ce-install.log")
@@ -207,6 +260,7 @@ def run_case(args, tmp_path):
         ):
             env.pop(supplied_by_config, None)
     env.update(case_env)
+    env.update(MODE_ENV.get(args, {}))
 
     # Invoked through the current interpreter rather than the shebang: pytest already has
     # the dependencies, so install.py's uv bootstrap is a no-op and the subprocess stays
@@ -222,7 +276,12 @@ def run_case(args, tmp_path):
     calls = log.read_text()
     # The values the installer resolves now reach helm through this file, so its content
     # is as much part of the recording as the argv that names it.
+    controller = generated.with_name("mlrun-ce-values-controller.yaml")
+    calls = calls.replace(str(controller.resolve()), "<controller installer values>")
     calls = calls.replace(str(generated.resolve()), "<installer values>")
+    calls = re.sub(r'[^"]*/mlrun-ce-chart-[^/"]+', "<pulled chart>", calls)
+    if controller.exists():
+        calls += "--- controller installer values ---\n" + controller.read_text()
     if generated.exists():
         calls += "--- installer values ---\n" + generated.read_text()
     return completed.returncode, calls

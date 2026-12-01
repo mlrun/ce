@@ -56,6 +56,19 @@ from .helm_ops import (
     refuse_an_unasked_downgrade,
     refuse_values_file_collision,
     settle_existing_installer_values,
+    write_installer_values,
+)
+from .modes import (
+    adopt_chart_source,
+    controller_crds_present,
+    load_mode_values,
+    reconcile_controller_crds,
+    refuse_an_app_newer_than_its_controller,
+    refuse_an_unsafe_uninstall,
+    refuse_conflicting_releases,
+    resolve_mode,
+    split_phases,
+    validate_mode,
 )
 from .registry import (
     apply_registry_secret,
@@ -161,6 +174,8 @@ VALUE_REQUIRED = {
     "--config": "Option {opt} requires a file path (e.g. --config ce-config.yaml).",
     "--kube-context": "Option {opt} requires a context name (e.g. --kube-context kind-ce).",
     "--log-level": "Option {opt} requires a level: info or warning.",
+    "--mode": "Option {opt} requires a mode: full, controller, app or controller+app.",
+    "--controller-namespace": "Option {opt} requires a namespace name.",
 }
 
 
@@ -302,14 +317,60 @@ def execute(settings: Settings) -> None:
     if settings.delete_namespace and not settings.hard_clean:
         raise die("--delete-namespace requires --hard-clean.")
 
-    if settings.uninstall:
-        do_uninstall(settings)
+    resolve_mode(settings)
+    if settings.mode == "controller+app":
+        execute_both(*split_phases(settings))
         return
 
+    if settings.uninstall:
+        uninstall(settings)
+        return
+
+    write_secret = prepare(settings)
+    confirm_target(settings)
+    apply(settings, write_secret)
+
+
+def execute_both(controller: Settings, app: Settings) -> None:
+    """controller+app: the app goes in after the controller and comes out before it.
+
+    Both phases read and ask before either writes, so a refusal in the app phase leaves
+    the cluster as it was.
+    """
+    if app.uninstall:
+        uninstall(app)
+        uninstall(controller)
+        return
+    controller_secret = prepare(controller)
+    adopt_chart_source(app, controller)
+    app_secret = prepare(app)
+    confirm_target(controller)
+    confirm_target(app)
+    apply(controller, controller_secret)
+    if app.dry_run and not controller_crds_present(app):
+        # A server dry run maps every object to a CRD the controller has not installed yet.
+        write_installer_values(app)
+        log_warn("Dry run: the app phase renders only once the controller's CRDs exist.")
+        return
+    apply(app, app_secret)
+
+
+def uninstall(settings: Settings) -> None:
+    if settings.mode == "app" and settings.namespace == settings.controller_namespace:
+        raise die("--mode app uninstalls an app release; this is the controller namespace.")
+    refuse_an_unsafe_uninstall(settings)
+    do_uninstall(settings)
+
+
+def prepare(settings: Settings) -> bool:
+    """Everything before the first write: checks, prompts, the values. Returns whether the
+    registry secret is to be written."""
+    controller = settings.mode == "controller"
     # After the uninstall branch, so tearing a release down does not demand registry
     # credentials, and outside load_config, so an env-var-only --non-interactive run is
     # checked too.
-    check_required_non_interactive(settings)
+    if not controller:
+        check_required_non_interactive(settings)
 
     # The run is split at confirm_target: everything above it only reads and asks, so a
     # mistake caught there — a mistyped -f, an unpublished chart, a prompt answered with
@@ -321,11 +382,23 @@ def execute(settings: Settings) -> None:
     validate_chart_path(settings)
 
     # Not a validator: --skip-validators must not wave through a release that collides.
-    refuse_a_second_release(settings)
+    if settings.mode in ("", "full"):
+        refuse_a_second_release(settings)
+    else:
+        refuse_conflicting_releases(settings)
     if not settings.skip_validators:
         run_blocking_validators(settings)
-    resolve_chart_source(settings)
+    if not settings.chart_ref:
+        resolve_chart_source(settings)
     refuse_an_unasked_downgrade(settings)
+    if settings.mode in ("controller", "app"):
+        load_mode_values(settings)
+        refuse_an_app_newer_than_its_controller(settings)
+        if not settings.skip_validators and not validate_mode(settings):
+            raise die(
+                f"--mode {settings.mode} cannot go ahead (see above). Bypass with "
+                "--skip-validators if you must proceed anyway."
+            )
 
     if settings.local_registry or settings.enable_ingress:
         resolve_external_host(settings)
@@ -337,7 +410,9 @@ def execute(settings: Settings) -> None:
     # -f combined with --config runs the same secret creation / registry resolution as
     # --config-only, so the config-resolved fields have something to layer their --set on.
     write_secret = False
-    if settings.values_file and not settings.config_file:
+    if controller:
+        pass
+    elif settings.values_file and not settings.config_file:
         log_info(
             f"Using values file: {settings.values_file} "
             "(skipping secret creation and install prompts)"
@@ -364,14 +439,17 @@ def execute(settings: Settings) -> None:
     # Before the change report, which has to see the keys a merge keeps.
     settle_existing_installer_values(settings)
     report_value_changes(settings)
+    return write_secret
 
-    confirm_target(settings)
 
+def apply(settings: Settings, write_secret: bool) -> None:
     ensure_namespace(settings)
     if settings.local_registry:
         deploy_local_registry(settings)
     if write_secret:
         apply_registry_secret(settings)
+    # Before helm, so the upgraded operators start against their new schemas.
+    reconcile_controller_crds(settings)
     helm_install(settings)
 
 
@@ -527,6 +605,21 @@ def install(
     local_registry: bool = typer.Option(
         False, "--local-registry", help="Deploy a local registry:2 registry inside the cluster"
     ),
+    mode: Optional[str] = typer.Option(
+        None,
+        "--mode",
+        metavar="MODE",
+        help="full (the default): everything in one release. controller: only the "
+        "cluster-scoped part (CRDs, ClusterRoles, operators), once per cluster, in "
+        "--controller-namespace. app: MLRun in NAMESPACE, using an existing controller. "
+        "controller+app: both, controller first",
+    ),
+    controller_namespace: Optional[str] = typer.Option(
+        None,
+        "--controller-namespace",
+        metavar="NAMESPACE",
+        help='The namespace of the controller release (default: "controller")',
+    ),
     kube_context: Optional[str] = typer.Option(
         None,
         "--kube-context",
@@ -626,6 +719,9 @@ def install(
         settings.values_file = values or ""
         settings.log_level = log_level or env_str("LOG_LEVEL")
         settings.kube_context = kube_context or env_str("KUBE_CONTEXT")
+        settings.mode = mode or env_str("INSTALL_MODE")
+        if controller_namespace:
+            settings.controller_namespace = controller_namespace
         settings.ce_version = ce_version or env_str("CE_VERSION")
         settings.chart_path = chart_path or env_str("CHART_PATH")
         settings.ce_version_from_env = not ce_version and bool(settings.ce_version)

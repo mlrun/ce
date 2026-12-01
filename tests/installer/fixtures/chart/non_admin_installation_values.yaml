@@ -1,0 +1,28 @@
+nuclio:
+  crd:
+    create: false
+jupyterNotebook:
+  service:
+    type: NodePort
+    nodePort: 30040
+mlrun:
+  ui:
+    service:
+      nodePort: 30060
+pipelines:
+  service:
+    nodePort: 30010
+kube-prometheus-stack:
+  enabled: false
+strimzi-kafka-operator:
+  enabled: false
+spark-operator:
+  spark:
+    jobNamespaces:
+      - mlrun
+kafka:
+  rbac:
+    operatorNamespace: controller
+opentelemetry:
+  collector:
+    enabled: true

@@ -24,6 +24,7 @@ Module layout, in dependency order — each one imports only from the ones above
     validators   pre-install checks, blocking and advisory
     ui           the live progress table and the access-URL table
     helm_ops     --set composition, install, uninstall, hard clean
+    modes        --mode: the controller and app releases of a multi-namespace install
     cli          installer version, argv pre-parse, the run order, the typer command
 
 scripts/install.py is only a launcher: it carries the PEP 723 metadata, re-execs under uv

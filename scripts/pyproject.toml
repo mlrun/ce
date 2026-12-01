@@ -93,4 +93,5 @@ known-first-party = ["ce_installer"]
 [tool.ruff.lint.pylint]
 # install() is one long flag-to-Settings mapping; splitting it would only move the
 # arguments somewhere else.
-max-args = 30
+max-args = 32
+max-positional-args = 32

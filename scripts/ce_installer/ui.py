@@ -16,6 +16,7 @@
 import re
 import subprocess
 import time
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from rich.live import Live
@@ -24,7 +25,7 @@ from rich.text import Text
 
 from .cluster import api_server, effective_context, newest_kind
 from .console import cancel, log_info, log_result, log_warn, out
-from .settings import NODEPORTS, Settings, confirm, value_changes_file
+from .settings import Settings, confirm, default_nodeport, value_changes_file
 from .shell import helm, kubectl
 
 
@@ -109,7 +110,9 @@ def confirm_target(settings: Settings) -> None:
         chart = f"{settings.chart_ref or 'mlrun-ce/mlrun-ce'} {settings.ce_version}".rstrip()
         if settings.ce_version_is_newest or not settings.ce_version:
             chart += f" ({newest_kind(settings)})"
-    if settings.values_file and not settings.config_file and not settings.local_registry:
+    if settings.mode == "controller":
+        registry = "not used by the controller"
+    elif settings.values_file and not settings.config_file and not settings.local_registry:
         registry = f"from {settings.values_file}"
     else:
         registry = f"{settings.registry_url} (pull secret '{settings.registry_secret_name}')"
@@ -120,12 +123,14 @@ def confirm_target(settings: Settings) -> None:
     show(f"  Cluster:   {context}" + (f" ({server})" if server else ""))
     show(f"  Namespace: {settings.namespace}")
     show(f"  Release:   {settings.release_name}")
+    if settings.mode_values_file:
+        show(f"  Mode:      {settings.mode} ({Path(settings.mode_values_file).name})")
     show(f"  Chart:     {chart}")
     show(f"  Registry:  {registry}")
     if settings.external_host_address:
         show(f"  Address:   {settings.external_host_address}")
     moved = [f"{port} ({key})" for key, port in settings.node_ports.items()
-             if port != NODEPORTS[key]]  # fmt: skip
+             if port != default_nodeport(settings, key)]  # fmt: skip
     if moved:
         log_warn(f"  NodePorts: {', '.join(moved)}")
     if settings.trigger_migrations:

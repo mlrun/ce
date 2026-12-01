@@ -31,6 +31,8 @@ from .console import die, log_debug
 
 DEFAULT_NAMESPACE = "mlrun"
 DEFAULT_RELEASE_NAME = "mlrun-ce"
+DEFAULT_CONTROLLER_NAMESPACE = "controller"
+CONTROLLER_RELEASE_NAME = "mlrun-ce-controller"
 DEFAULT_REGISTRY_SECRET_NAME = "registry-credentials"
 DEFAULT_HELM_REPO_URL = "https://mlrun.github.io/ce"
 
@@ -73,6 +75,15 @@ NODEPORTS = {
 NODEPORT_RANGE = range(30000, 32768)
 
 COMMANDS = ("install", "uninstall", "version", "help")
+
+# full: everything in one release. controller: the cluster-scoped part, once per cluster.
+# app: the per-namespace part. controller+app: both, controller first.
+MODES = ("full", "controller", "app", "controller+app")
+# The chart's values file for each single-release mode.
+MODE_VALUES_FILES = {
+    "controller": "admin_installation_values.yaml",
+    "app": "non_admin_installation_values.yaml",
+}
 
 UNKNOWN_VERSION = "unknown (standalone script — pin by release tag to identify it)"
 
@@ -131,6 +142,8 @@ class Settings:
     )
     external_host_address: str = field(default_factory=lambda: env_str("EXTERNAL_HOST_ADDRESS"))
     kube_context: str = field(default_factory=lambda: env_str("KUBE_CONTEXT"))
+    # Empty until the flag, the env var or the config file sets it; see resolve_mode.
+    controller_namespace: str = field(default_factory=lambda: env_str("CONTROLLER_NAMESPACE"))
     mlrun_version: str = field(default_factory=lambda: env_str("MLRUN_VERSION"))
     nuclio_version: str = field(default_factory=lambda: env_str("NUCLIO_VERSION"))
     min_k8s_version: str = field(default_factory=lambda: env_str("MIN_K8S_VERSION"))
@@ -175,6 +188,8 @@ class Settings:
     ce_version_is_newest: bool = False
     # The chart version of the release being upgraded; "" on a first install.
     installed_chart_version: str = ""
+    # An app run: the chart version of the controller release, when it is visible.
+    controller_chart_version: str = ""
     chart_path: str = ""
     # Set when CE_VERSION or CHART_PATH supplied the value rather than the flag, so a
     # conflict names what to unset instead of what to drop.
@@ -186,8 +201,15 @@ class Settings:
     non_interactive: bool = False
     trigger_migrations: bool = False
     config_file: str = ""
+    # full, controller, app or controller+app; empty until resolve_mode.
+    mode: str = ""
 
     # Resolved during the run.
+    # The chart's values file for this mode, and its contents.
+    mode_values_file: str = ""
+    mode_values: dict = field(default_factory=dict)
+    # controller+app: the controller release is installed in this same run.
+    controller_in_this_run: bool = False
     local_registry_url: str = ""
     registry_url: str = ""
     chart_ref: str = ""
@@ -322,6 +344,14 @@ def choose(settings: Settings, question: str, choices: List[str], default: str) 
     if not answer:
         return default
     return next((c for c in choices if answer in (c, c[0])), "cancel")
+
+
+def default_nodeport(settings: Settings, key: str) -> int:
+    """The port a NodePort key gets when nothing moves it: the mode file's, else the chart's."""
+    node: object = settings.mode_values
+    for part in key.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    return node if isinstance(node, int) else NODEPORTS[key]
 
 
 def _beside_generated_values(settings: Settings, label: str) -> Path:

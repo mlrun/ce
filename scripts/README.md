@@ -123,7 +123,7 @@ func.spec.build.extra_args = "--custom-platform=linux/amd64"
 Pin a release tag from [the releases page](https://github.com/mlrun/ce/releases):
 
 ```bash
-CE_TAG=mlrun-ce-0.13.0-rc.2
+CE_TAG=mlrun-ce-0.13.0-rc.3
 uvx --from "git+https://github.com/mlrun/ce@${CE_TAG}#subdirectory=scripts" \
   mlrun-ce-installer install
 ```
@@ -141,7 +141,7 @@ the ranges in `scripts/pyproject.toml`. A clone uses the exact versions pinned i
 ### As a command
 
 ```bash
-uv tool install "git+https://github.com/mlrun/ce@mlrun-ce-0.13.0-rc.2#subdirectory=scripts"
+uv tool install "git+https://github.com/mlrun/ce@mlrun-ce-0.13.0-rc.3#subdirectory=scripts"
 mlrun-ce-installer version
 ```
 
@@ -598,6 +598,143 @@ Set `EXTERNAL_HOST_ADDRESS` (or `installer.externalHostAddress`) when the sugges
 
 ---
 
+## Multi-namespace install
+
+By default (`--mode full`) MLRun CE is one release that holds everything, and a cluster
+can have only one. A multi-namespace install splits it in two parts:
+
+- one **controller** release per cluster, with the cluster-wide objects;
+- one **app** release per team namespace, each with its own MLRun.
+
+### What goes where
+
+| Release | Installed with | Holds |
+|---|---|---|
+| controller, `mlrun-ce-controller` in `--controller-namespace` (default `controller`) | the chart's `admin_installation_values.yaml` | CRDs (Nuclio, MPI, Spark, Argo/KFP, Strimzi, OpenTelemetry), shared ClusterRoles, the `workflow-controller` PriorityClass, the Spark webhook, and the Strimzi and OpenTelemetry operators, which watch every namespace |
+| app, `RELEASE_NAME` in `NAMESPACE` | the chart's `non_admin_installation_values.yaml` | MLRun, Nuclio, Jupyter, SeaweedFS, Pipelines, TimescaleDB, a Kafka cluster, and namespaced Spark and MPI operators |
+
+The installer passes the mode's values file to helm first, then your `-f`, then its own
+values. In an app release it also:
+- sets `spark-operator.spark.jobNamespaces` to the app namespace;
+- sets `kafka.rbac.operatorNamespace` to the controller namespace;
+- installs with `--skip-crds`, so the CRDs stay the controller's.
+
+### Choosing a mode
+
+| `--mode` | Use it when |
+|---|---|
+| `full` (default) | One MLRun CE per cluster, as before |
+| `controller+app` | You are a cluster admin setting up the controller and the first team namespace in one run |
+| `controller` | You are a cluster admin installing (or upgrading) the controller only |
+| `app` | You are adding or upgrading a team namespace; the controller must already be installed |
+
+The mode can also be set as `INSTALL_MODE` or `installer.mode`. The controller namespace
+can also be set as `CONTROLLER_NAMESPACE` or `installer.controllerNamespace`.
+`NAMESPACE` and `RELEASE_NAME` always name the app release.
+
+### One admin, one run
+
+```bash
+NAMESPACE=team-a ./scripts/install.py --mode controller+app --config ce-config.yaml
+```
+
+The installer checks everything for both releases before it changes anything. It then
+installs the controller, then the app. A dry run renders the app only once the
+controller's CRDs exist, so on a new cluster it shows the controller and writes the app's
+values file.
+
+### Separate users
+
+A cluster admin installs the controller once:
+
+```bash
+./scripts/install.py --mode controller
+```
+
+Then each team installs its own namespace. They don't need cluster-admin, but they do
+need the rights in [Permissions](#permissions-per-mode):
+
+```bash
+NAMESPACE=team-a ./scripts/install.py --mode app --config ce-config.yaml
+NAMESPACE=team-b RELEASE_NAME=mlrun-ce-b ./scripts/install.py --mode app --config ce-config.yaml
+```
+
+Each app release needs its own `RELEASE_NAME`, because it owns a ClusterRole named after
+the release.
+
+### Adding another app namespace
+
+Run `--mode app` with a new `NAMESPACE` and `RELEASE_NAME`. NodePorts are cluster-wide,
+so the second namespace finds the first one's ports taken. The installer moves each busy
+port to a free one, as it does for a single install, and prints the new ports and URLs.
+On kind, a moved port is reachable only through `kubectl port-forward`. A port you set
+yourself in `-f` is not moved: the install is refused.
+
+### Permissions per mode
+
+Checked before anything is written. `--skip-validators` skips the check.
+
+| Mode | Needs |
+|---|---|
+| `controller` | `create` on CRDs, ClusterRoles, ClusterRoleBindings, MutatingWebhookConfigurations and PriorityClasses |
+| `app` | Namespaced resources in `NAMESPACE`. Also `create roles` in the controller namespace, for Kafka (or pass `--disable-model-monitoring`), and `create clusterroles`, for the OpenTelemetry collector (or pass `--enable-otel off`) |
+
+An app install also checks that the controller is installed: it looks for the Nuclio,
+Argo, Spark, MPI and Strimzi CRDs, the shared ClusterRoles and the PriorityClass. If any is
+missing:
+- an admin is told to use `--mode controller+app`;
+- anyone else is told to ask an admin to run `--mode controller`.
+
+### Upgrading a multi-namespace install
+
+Upgrade the controller first, then each app:
+
+```bash
+./scripts/install.py --mode controller --ce-version 0.14.0
+NAMESPACE=team-a ./scripts/install.py --mode app --ce-version 0.14.0 --config ce-config.yaml
+```
+
+An app may not run a newer chart than the controller; the installer refuses it. An older
+app keeps working, so teams can upgrade at their own pace.
+
+helm never upgrades a subchart's `crds/`, so on a controller upgrade the installer applies
+the Spark and Strimzi CRDs itself, with `kubectl apply --server-side`.
+
+A release keeps its mode: to turn a `full` install into a split one, uninstall it first.
+
+### Uninstalling a multi-namespace install
+
+Uninstall the apps first and the controller last:
+
+```bash
+NAMESPACE=team-a ./scripts/install.py uninstall --mode app
+./scripts/install.py uninstall --mode controller
+```
+
+Uninstalling the controller deletes the Nuclio and Argo CRDs, and with them every Nuclio
+function and workflow in every app namespace. So while app releases exist, the controller
+uninstall refuses:
+- an interactive run asks you to type the controller namespace;
+- a non-interactive run stops.
+
+`uninstall --mode controller+app` removes the app first and the controller after it.
+
+### Refusals
+
+| Message | Fix |
+|---|---|
+| `MLRun CE is installed in one release, ...` | A `full` release exists. Uninstall it before a split install. |
+| `The cluster already has a controller` | There is one controller per cluster. Use `--mode app` for a namespace. |
+| `The controller is ... not in '<namespace>'` | Pass `--controller-namespace` with the namespace it names. |
+| `Namespace '...' already has MLRun CE` | Set `RELEASE_NAME` to that release to upgrade it, or pick another namespace. |
+| `Release name '...' is taken` | Set `RELEASE_NAME` to a name no other app release uses. |
+| `... is the controller namespace` | Set `NAMESPACE` to a namespace of its own. |
+| `No MLRun CE controller in this cluster` | Install the controller first, or use `--mode controller+app`. |
+| `The controller runs chart X; this app install is Y` | Upgrade the controller first. |
+| `was installed as 'full', not 'app'` | A release can't change mode. Uninstall it first. |
+
+---
+
 ## Upgrading
 
 Run the same command again: the installer always runs `helm upgrade --install`, so a re-run
@@ -808,9 +945,10 @@ the right one, it asks you to type the namespace name, and refuses under
   later.
 - **`mlrun-api-chief` restarts once or twice on a fresh install** while `mlrun-db` starts
   (`Can't connect to MySQL server on 'mlrun-db'`). It recovers by itself.
-- **One MLRun CE release per cluster.** The chart's `workflow-controller` PriorityClass is
-  cluster-scoped, so a second release fails even in another namespace. The installer
-  refuses one up front (see [Upgrading](#upgrading)).
+- **One `full` release per cluster.** The chart's `workflow-controller` PriorityClass is
+  cluster-scoped, so a second `full` release fails even in another namespace, and the
+  installer refuses one up front (see [Upgrading](#upgrading)). For several namespaces,
+  use a [multi-namespace install](#multi-namespace-install).
 
 ---
 
@@ -840,6 +978,8 @@ else, `false` and `0` included, leaves it off.
 | `--skip-validators` | `SKIP_VALIDATORS` | Skip the [pre-install checks](#pre-install-checks) |
 | `--local-registry` | `LOCAL_REGISTRY` | Run a registry in the cluster |
 | `--kube-context` | `KUBE_CONTEXT` | kubeconfig context for kubectl and helm (default: the current one) |
+| `--mode MODE` | `INSTALL_MODE` | `full` (the default), `controller`, `app` or `controller+app`; see [Multi-namespace install](#multi-namespace-install) |
+| `--controller-namespace NAMESPACE` | `CONTROLLER_NAMESPACE` | Namespace of the controller release (default `controller`) |
 | `--enable-ingress [CLASS]` | `ENABLE_INGRESS`, `INGRESS_CLASS` | Turn on the chart's Ingresses (class `nginx` by default) |
 | `--enable-otel [MODE]` | | `off`, `collector` or `full` (the default) |
 | `--enable-otel-operator` | `ENABLE_OTEL_OPERATOR` | Install the OpenTelemetry operator |

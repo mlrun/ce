@@ -25,6 +25,7 @@ Installed under several names; argv[0]'s basename selects the behaviour.
 import json
 import os
 import pathlib
+import shutil
 import sys
 
 
@@ -78,6 +79,10 @@ def handle_kubectl(args):
         return 0, json.dumps(
             {"serverVersion": {"gitVersion": os.environ.get("STUB_K8S_VERSION", "v1.30.2")}}
         )
+
+    if verb == "auth" and len(args) > 1 and args[1] == "can-i":
+        denied = os.environ.get("STUB_CAN_I_DENIED", "").split(",")
+        return (1, "no") if args[3] in denied else (0, "yes")
 
     if verb == "get":
         what = args[1] if len(args) > 1 else ""
@@ -174,9 +179,18 @@ def handle_helm(args):
     if verb == "get" and len(args) > 1 and args[1] == "notes":
         return 0, os.environ.get("STUB_NOTES", "")
     if verb == "get" and len(args) > 1 and args[1] == "values":
+        # {"release": "controller"}: the mode each listed release was installed with.
+        modes = json.loads(os.environ.get("STUB_RELEASE_MODES", "{}"))
+        if args[2] in modes:
+            return 0, json.dumps({"installerMode": modes[args[2]]})
         if os.environ.get("STUB_RELEASE_EXISTS") != "1":
             return 1, "Error: release: not found"
         return 0, os.environ.get("STUB_RELEASE_VALUES", "null")
+    if verb == "pull":
+        # The fixture chart stands in for the published one: its mode files and a crds/.
+        target = pathlib.Path(args[args.index("--untardir") + 1]) / "mlrun-ce"
+        shutil.copytree(os.environ["STUB_CHART_DIR"], target)
+        return 0, ""
     if verb in ("repo", "dependency", "upgrade", "uninstall"):
         return int(os.environ.get("STUB_HELM_EXIT", "0")), ""
     return 0, ""
