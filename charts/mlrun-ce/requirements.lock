@@ -4,7 +4,7 @@ dependencies:
   version: 0.23.12
 - name: mlrun
   repository: https://v3io.github.io/helm-charts/stable
-  version: 0.11.29
+  version: 0.11.30
 - name: mpi-operator
   repository: https://v3io.github.io/helm-charts/stable
   version: 0.6.0
@@ -23,5 +23,5 @@ dependencies:
 - name: opentelemetry-operator
   repository: https://open-telemetry.github.io/opentelemetry-helm-charts
   version: 0.105.0
-digest: sha256:133a5769db0d119bd1593c5798a5c9ddd6b6189f9e2c960c7bba807369a1d4ae
-generated: "2026-11-09T10:39:26.457104+02:00"
+digest: sha256:166bb634ee26aa8f82bd94a3dd3d8e1cdb0750b8556cc809e2993e22e5274952
+generated: "2026-12-13T15:12:14.269791+02:00"
