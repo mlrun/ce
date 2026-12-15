@@ -1,0 +1,14 @@
+mlrun:
+  enabled: false
+jupyterNotebook:
+  enabled: false
+kube-prometheus-stack:
+  enabled: false
+spark-operator:
+  enabled: true
+  spark:
+    jobNamespaces:
+      - ""
+strimzi-kafka-operator:
+  enabled: true
+  watchAnyNamespace: true

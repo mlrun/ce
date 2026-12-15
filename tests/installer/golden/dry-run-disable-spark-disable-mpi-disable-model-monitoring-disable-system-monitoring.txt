@@ -47,6 +47,8 @@ strimzi-kafka-operator:
   enabled: false
 kafka:
   enabled: false
+  rbac:
+    enabled: false
 timescaledb:
   enabled: false
 mlrunMigrations:
