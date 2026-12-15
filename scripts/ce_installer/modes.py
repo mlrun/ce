@@ -404,7 +404,10 @@ def _refuse_a_controller_older_than_its_apps(settings: Settings) -> None:
 
 
 def _can_i(settings: Settings, verb: str, resource: str, namespace: str = "") -> bool:
+    # can-i reads TYPE/NAME as a named object; a subresource goes in its own flag.
+    resource, _, subresource = resource.partition("/")
     args = ["auth", "can-i", verb, resource]
+    args += ["--subresource", subresource] if subresource else []
     args += ["--namespace", namespace] if namespace else []
     return kubectl(settings, *args).out.strip() == "yes"
 
@@ -522,7 +525,11 @@ def validate_mode(settings: Settings) -> bool:
             ("create", resource, settings.controller_namespace, why)
             for resource in ("roles", "rolebindings")
         ]
-        if not _can_i(settings, "escalate", "roles", settings.controller_namespace):
+        # escalate covers creating the Role, bind its RoleBinding; without both, hold its rules.
+        if not all(
+            _can_i(settings, verb, "roles", settings.controller_namespace)
+            for verb in ("escalate", "bind")
+        ):
             needed += [
                 (verb, resource, settings.controller_namespace, f"the Kafka Role grants it; {why}")
                 for verb, resource in KAFKA_ROLE_RIGHTS

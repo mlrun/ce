@@ -869,11 +869,20 @@ def test_values_that_turn_spark_off_drop_its_controller_objects(
     assert ("crd/sparkapplications.sparkoperator.k8s.io" in missing) == required
 
 
-@pytest.mark.parametrize(("escalate", "checked"), [("yes", False), ("no", True)])
-def test_the_kafka_role_rights_are_checked_unless_the_user_may_escalate(
-    settings, monkeypatch, recorder, escalate, checked
+@pytest.mark.parametrize(
+    ("escalate", "bind", "checked"),
+    [("yes", "yes", False), ("yes", "no", True), ("no", "yes", True)],
+)
+def test_the_kafka_role_rights_are_checked_unless_the_user_may_escalate_and_bind(
+    settings, monkeypatch, recorder, escalate, bind, checked
 ):
-    rec = recorder({"can-i escalate roles": Result(0, escalate), "can-i": Result(0, "yes")})
+    rec = recorder(
+        {
+            "can-i escalate roles": Result(0, escalate),
+            "can-i bind roles": Result(0, bind),
+            "can-i": Result(0, "yes"),
+        }
+    )
     monkeypatch.setattr(modes, "kubectl", rec)
     app_settings(settings, controller_in_this_run=True)
 
@@ -891,3 +900,12 @@ def test_the_printed_helm_commands_pull_their_own_copy_of_the_mode_file(settings
     assert "helm pull mlrun-ce/mlrun-ce --untar --version 0.13.0" in lines
     assert "--values mlrun-ce/non_admin_installation_values.yaml" in lines[-1]
     assert "/tmp/mlrun-ce-chart-x" not in lines[-1]
+
+
+def test_a_subresource_is_checked_as_one(settings, monkeypatch, recorder):
+    rec = recorder({"can-i": Result(0, "yes")})
+    monkeypatch.setattr(modes, "kubectl", rec)
+
+    modes._can_i(settings, "get", "kafkatopics.kafka.strimzi.io/status", "controller")
+
+    assert rec.ran("can-i get kafkatopics.kafka.strimzi.io --subresource status")

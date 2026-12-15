@@ -24,6 +24,7 @@ exit: 0
 ["kubectl", "get", "crd", "instrumentations.opentelemetry.io", "-o", "name"]
 ["kubectl", "get", "crd", "opampbridges.opentelemetry.io", "-o", "name"]
 ["kubectl", "auth", "can-i", "escalate", "roles", "--namespace", "controller"]
+["kubectl", "auth", "can-i", "bind", "roles", "--namespace", "controller"]
 ["kubectl", "auth", "can-i", "create", "deployments", "--namespace", "team-b"]
 ["kubectl", "auth", "can-i", "create", "roles", "--namespace", "controller"]
 ["kubectl", "auth", "can-i", "create", "rolebindings", "--namespace", "controller"]
