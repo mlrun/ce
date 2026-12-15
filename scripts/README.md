@@ -600,8 +600,8 @@ Set `EXTERNAL_HOST_ADDRESS` (or `installer.externalHostAddress`) when the sugges
 
 ## Multi-namespace install
 
-By default (`--mode full`) MLRun CE is one release that holds everything, and a cluster
-can have only one. A multi-namespace install splits it in two parts:
+By default (`--mode full`) MLRun CE is one release, in one namespace, that holds
+everything, cluster-wide objects included, and a cluster can have only one. A multi-namespace install splits it in two parts:
 
 - one **controller** release per cluster, with the cluster-wide objects;
 - one **app** release per team namespace, each with its own MLRun.
@@ -736,6 +736,8 @@ uninstall refuses:
 | `... is the controller namespace` | Set `NAMESPACE` to a namespace of its own. |
 | `No MLRun CE controller in this cluster` | Install the controller first, or use `--mode controller+app`. |
 | `The controller runs chart X; this app install is Y` | Upgrade the controller first. |
+| `An app release runs chart X; this controller install is Y` | Downgrade the apps first, or install the controller at X or newer. |
+| `Can't read the values of release ...` | The release exists but helm can't read it. Check your access and the cluster, then retry. |
 | `was installed as 'full', not 'app'` | A release can't change mode. Uninstall it first. |
 
 ---

@@ -79,6 +79,14 @@ CRD_SUBCHARTS = ("spark-operator", "strimzi-kafka-operator")
 # --------------------------------------------------------------------------------------
 
 
+# Options that configure MLRun itself, which only an app release runs.
+APP_ONLY_OPTIONS = (
+    ("trigger_migrations", "--trigger-migrations"),
+    ("mlrun_version", "MLRUN_VERSION"),
+    ("nuclio_version", "NUCLIO_VERSION"),
+)
+
+
 def resolve_mode(settings: Settings) -> None:
     """Validate --mode and point a controller run at the controller namespace.
 
@@ -94,6 +102,7 @@ def resolve_mode(settings: Settings) -> None:
     settings.controller_namespace = settings.controller_namespace or DEFAULT_CONTROLLER_NAMESPACE
     if settings.mode == "full":
         return
+    # app and controller+app: NAMESPACE is the app's.
     if settings.mode != "controller" and settings.namespace == settings.controller_namespace:
         raise die(
             f"NAMESPACE '{settings.namespace}' is the controller namespace. An app release "
@@ -103,6 +112,9 @@ def resolve_mode(settings: Settings) -> None:
         _point_at_controller(settings)
         if any(getattr(settings, attr) for attr in COMPONENT_KEYS):
             log_warn("The --disable-* flags apply to app releases; the controller ignores them.")
+        app_only = [flag for attr, flag in APP_ONLY_OPTIONS if getattr(settings, attr)]
+        if app_only:
+            log_warn(f"{', '.join(app_only)} apply to app releases; the controller ignores them.")
         if settings.local_registry or settings.enable_ingress:
             raise die(
                 "--local-registry and --enable-ingress belong to an app install; the "
@@ -290,6 +302,10 @@ def refuse_conflicting_releases(settings: Settings) -> None:
                 f"Namespace '{namespace}' already has an app release: {where}. Pick another "
                 "--controller-namespace for the controller."
             )
+        elif settings.mode == "controller":
+            version, newest = _chart_version_of(release), settings.newest_app_chart_version
+            if not newest or is_downgrade(version, newest):
+                settings.newest_app_chart_version = version
         elif settings.mode == "app" and namespace == settings.namespace:
             raise die(
                 f"Namespace '{settings.namespace}' already has MLRun CE: {where}. Set "
@@ -305,8 +321,17 @@ def refuse_conflicting_releases(settings: Settings) -> None:
 def refuse_a_mode_mismatch(settings: Settings) -> None:
     """Another mode on a release would bypass its own mode's safeguards."""
     installed = release_mode(settings, settings.release_name, settings.namespace)
-    if installed in ("", settings.mode or "full"):
+    if installed == (settings.mode or "full"):
         return
+    if not installed:
+        if not helm(
+            settings, "status", settings.release_name, "--namespace", settings.namespace
+        ).ok:
+            return
+        raise die(
+            f"Can't read the values of release {settings.release_name} in "
+            f"'{settings.namespace}', so its mode is unknown."
+        )
     raise die(
         f"Release {settings.release_name} in '{settings.namespace}' was installed as "
         f"'{installed}'. Run the installer with --mode {installed}."
@@ -315,6 +340,9 @@ def refuse_a_mode_mismatch(settings: Settings) -> None:
 
 def refuse_an_app_newer_than_its_controller(settings: Settings) -> None:
     """An app renders against the controller's CRDs, so it may not run a newer chart."""
+    if settings.mode == "controller":
+        _refuse_a_controller_older_than_its_apps(settings)
+        return
     installed = settings.controller_chart_version
     target = chart_version(settings)
     if settings.controller_in_this_run or not installed or not is_downgrade(target, installed):
@@ -322,6 +350,16 @@ def refuse_an_app_newer_than_its_controller(settings: Settings) -> None:
     raise die(
         f"The controller runs chart {installed}; this app install is {target}, which is "
         "newer. Upgrade the controller first (--mode controller), then the apps."
+    )
+
+
+def _refuse_a_controller_older_than_its_apps(settings: Settings) -> None:
+    newest, target = settings.newest_app_chart_version, chart_version(settings)
+    if not newest or not is_downgrade(newest, target):
+        return
+    raise die(
+        f"An app release runs chart {newest}; this controller install is {target}, which is "
+        "older and would replace the CRDs that app uses. Downgrade the apps first."
     )
 
 

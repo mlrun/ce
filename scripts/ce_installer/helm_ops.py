@@ -310,7 +310,7 @@ GENERATED_VALUES_HEADER = """\
 """
 
 
-def refuse_values_file_collision(settings: Settings) -> None:
+def refuse_values_file_collision(settings: Settings, writer: Optional[Settings] = None) -> None:
     """Stop when -f names a file the installer writes: its values, or an upgrade's snapshot
     of the current values and its list of changes.
 
@@ -320,11 +320,12 @@ def refuse_values_file_collision(settings: Settings) -> None:
     """
     if not settings.values_file:
         return
+    writer = writer or settings
     user_file = Path(settings.values_file).resolve()
     written = (
-        Path(settings.generated_values_file).resolve(),
-        previous_values_file(settings),
-        value_changes_file(settings),
+        Path(writer.generated_values_file).resolve(),
+        previous_values_file(writer),
+        value_changes_file(writer),
     )
     if user_file not in written:
         return

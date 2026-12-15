@@ -190,6 +190,8 @@ class Settings:
     installed_chart_version: str = ""
     # An app run: the chart version of the controller release, when it is visible.
     controller_chart_version: str = ""
+    # A controller run: the newest chart version among the app releases.
+    newest_app_chart_version: str = ""
     chart_path: str = ""
     # Set when CE_VERSION or CHART_PATH supplied the value rather than the flag, so a
     # conflict names what to unset instead of what to drop.

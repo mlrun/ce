@@ -344,6 +344,8 @@ def execute_both(controller: Settings, app: Settings) -> None:
         uninstall(app)
         uninstall(controller)
         return
+    # The controller phase writes its files first, so the app's -f must not be one of them.
+    refuse_values_file_collision(app, controller)
     controller_secret = prepare(controller)
     adopt_chart_source(app, controller)
     app_secret = prepare(app)

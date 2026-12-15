@@ -743,3 +743,72 @@ def test_the_controller_skips_the_storage_class_check(settings, monkeypatch):
     validators.run_blocking_validators(settings)
 
     assert checked == []
+
+
+def test_the_apps_values_file_may_not_be_one_the_controller_phase_writes(
+    settings, monkeypatch, tmp_path
+):
+    prepared = []
+    monkeypatch.setattr(cli, "prepare", lambda s: prepared.append(s.mode) or False)
+    settings.generated_values_file = str(tmp_path / "mlrun-ce-values.yaml")
+    settings.mode, settings.values_file = "controller+app", ""
+    modes.resolve_mode(settings)
+    controller, app = modes.split_phases(settings)
+    app.values_file = controller.generated_values_file
+
+    with pytest.raises(InstallerError):
+        cli.execute_both(controller, app)
+
+    assert prepared == []
+
+
+@pytest.mark.parametrize(
+    ("apps", "target", "refused"),
+    [
+        (["0.12.0", "0.13.0"], "0.12.0", True),
+        (["0.12.0", "0.13.0"], "0.13.0", False),
+        ([], "0.11.0", False),
+    ],
+)
+def test_a_controller_may_not_be_older_than_any_app(settings, cluster, apps, target, refused):
+    listed = [
+        {"name": f"team-{i}", "namespace": f"team-{i}", "chart": f"mlrun-ce-{version}"}
+        for i, version in enumerate(apps)
+    ]
+    cluster(*listed, modes_by_name={f"team-{i}": "app" for i in range(len(apps))})
+    settings.mode, settings.ce_version = "controller", target
+    modes.resolve_mode(settings)
+    modes.refuse_conflicting_releases(settings)
+
+    if refused:
+        with pytest.raises(InstallerError) as raised:
+            modes.refuse_an_app_newer_than_its_controller(settings)
+        assert "0.13.0" in str(raised.value)
+    else:
+        modes.refuse_an_app_newer_than_its_controller(settings)
+
+
+@pytest.mark.parametrize(("exists", "refused"), [(True, True), (False, False)])
+def test_a_release_whose_mode_is_unreadable_is_refused_only_if_it_exists(
+    settings, monkeypatch, recorder, exists, refused
+):
+    rec = recorder(
+        {"get values": Result(1, "", "timeout"), "status": Result(0 if exists else 1, "")}
+    )
+    monkeypatch.setattr(modes, "helm", rec)
+
+    if refused:
+        with pytest.raises(InstallerError) as raised:
+            modes.refuse_a_mode_mismatch(settings)
+        assert "mode is unknown" in str(raised.value)
+    else:
+        modes.refuse_a_mode_mismatch(settings)
+
+
+def test_a_controller_run_warns_about_app_only_options(settings, capture_logs):
+    logs = capture_logs(modes)
+    settings.mode, settings.trigger_migrations, settings.mlrun_version = "controller", True, "1.9"
+
+    modes.resolve_mode(settings)
+
+    assert any("--trigger-migrations, MLRUN_VERSION" in line for line in logs)
