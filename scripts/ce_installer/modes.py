@@ -64,6 +64,21 @@ CONTROLLER_OBJECTS: Tuple[Tuple[str, str, str], ...] = (
     ("disable_mpi", "clusterrole", "mpi-operator"),
     ("disable_model_monitoring", "crd", "kafkas.kafka.strimzi.io"),
 )
+# The value that turns each optional component of an app on.
+COMPONENT_SWITCHES = {
+    "disable_spark": "spark-operator.enabled",
+    "disable_mpi": "mpi-operator.deployment.create",
+    "disable_model_monitoring": "kafka.enabled",
+}
+# What templates/kafka/kafka-rbac.yaml's Role grants; its creator must hold it too.
+KAFKA_ROLE_RIGHTS = (
+    *((verb, "kafkatopics.kafka.strimzi.io")
+      for verb in ("get", "list", "watch", "create", "update", "patch", "delete")),
+    *((verb, resource)
+      for resource in ("kafkatopics.kafka.strimzi.io/status", "kafkausers.kafka.strimzi.io",
+                       "kafkas.kafka.strimzi.io")
+      for verb in ("get", "list", "watch")),
+)  # fmt: skip
 # What the app's OpenTelemetry CR-installer hook waits for.
 OTEL_CRDS = (
     "opentelemetrycollectors.opentelemetry.io",
@@ -243,18 +258,19 @@ def release_mode(settings: Settings, name: str, namespace: str) -> str:
     return "full"
 
 
-def _releases(settings: Settings, strict: bool = False) -> List[Dict]:
+def _releases(settings: Settings, strict: bool = False) -> Tuple[List[Dict], bool]:
+    """The mlrun-ce releases, and whether they are the whole cluster's."""
     releases, error = _list_mlrun_ce_releases(settings, all_namespaces=True)
     if releases is not None:
-        return releases
+        return releases, True
     if strict:
-        raise die(f"{error}\n  Can't confirm that no app release still uses the controller.")
+        raise die(f"{error}\n  The controller can't be checked against every app release.")
     log_warn(error)
     log_warn(f"  Checking only '{settings.namespace}' for MLRun CE releases.")
     releases, error = _list_mlrun_ce_releases(settings)
     if releases is None:
         raise die(error)
-    return releases
+    return releases, False
 
 
 def _chart_version_of(release: Dict) -> str:
@@ -268,7 +284,9 @@ def refuse_conflicting_releases(settings: Settings) -> None:
     beside either, and app release names unique across namespaces: each app release owns
     a ClusterRole named after it.
     """
-    for release in _releases(settings):
+    # A controller must see every app; an app user may only see their own namespace.
+    releases, whole_cluster = _releases(settings, strict=settings.mode == "controller")
+    for release in releases:
         name = str(release.get("name"))
         namespace = str(release.get("namespace") or settings.namespace)
         mode = release_mode(settings, name, namespace)
@@ -316,6 +334,23 @@ def refuse_conflicting_releases(settings: Settings) -> None:
                 f"Release name '{name}' is taken by {where}, and app releases share "
                 "cluster-wide names. Set RELEASE_NAME to another name."
             )
+    if settings.mode == "app" and not whole_cluster and not settings.controller_in_this_run:
+        _read_controller_version(settings)
+
+
+def _read_controller_version(settings: Settings) -> None:
+    """Without a cluster-wide list, look for the controller in its own namespace."""
+    there = dataclasses.replace(settings, namespace=settings.controller_namespace)
+    releases, _ = _list_mlrun_ce_releases(there)
+    for release in releases or []:
+        if release.get("name") == CONTROLLER_RELEASE_NAME:
+            settings.controller_chart_version = _chart_version_of(release)
+            return
+    if releases is None:
+        log_warn(
+            f"  Can't list the releases in '{settings.controller_namespace}', so the "
+            "controller's chart version is unchecked. It must be this chart's version or newer."
+        )
 
 
 def refuse_a_mode_mismatch(settings: Settings) -> None:
@@ -386,7 +421,7 @@ def controller_objects_missing(settings: Settings) -> List[str]:
     """`kind/name` for each object an app needs and the cluster does not have."""
     missing, unreadable = [], []
     objects = [(kind, name) for flag, kind, name in CONTROLLER_OBJECTS
-               if not (flag and getattr(settings, flag))]  # fmt: skip
+               if not (flag and _component_off(settings, flag))]  # fmt: skip
     if _otel_collector_on(settings):
         objects += [("crd", name) for name in OTEL_CRDS]
     for kind, name in objects:
@@ -402,6 +437,15 @@ def controller_objects_missing(settings: Settings) -> List[str]:
         log_warn(f"  Can't read {', '.join(unreadable)}, so the controller check was skipped.")
         log_warn("  If the controller isn't installed, the app install will fail.")
     return missing
+
+
+def _component_off(settings: Settings, flag: str) -> bool:
+    """Off by its --disable-* flag, or by the values when no flag or config decides."""
+    if getattr(settings, flag):
+        return True
+    if flag in settings.enabled_by_config:
+        return False
+    return _lookup(merged_values(settings), COMPONENT_SWITCHES[flag]) is False
 
 
 def _otel_collector_on(settings: Settings) -> bool:
@@ -478,6 +522,11 @@ def validate_mode(settings: Settings) -> bool:
             ("create", resource, settings.controller_namespace, why)
             for resource in ("roles", "rolebindings")
         ]
+        if not _can_i(settings, "escalate", "roles", settings.controller_namespace):
+            needed += [
+                (verb, resource, settings.controller_namespace, f"the Kafka Role grants it; {why}")
+                for verb, resource in KAFKA_ROLE_RIGHTS
+            ]
     if _otel_collector_on(settings):
         why = "the OpenTelemetry collector (or --enable-otel off)"
         # A role may grant only what its creator holds: the collector's ClusterRole rules.
@@ -572,7 +621,7 @@ def reconcile_controller_crds(settings: Settings) -> None:
 def app_releases(settings: Settings) -> List[str]:
     """`name in 'namespace'` for every app release in the cluster."""
     apps = []
-    for release in _releases(settings, strict=True):
+    for release in _releases(settings, strict=True)[0]:
         name, namespace = str(release.get("name")), str(release.get("namespace"))
         mode = release_mode(settings, name, namespace)
         if not mode:

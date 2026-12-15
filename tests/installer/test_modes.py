@@ -812,3 +812,82 @@ def test_a_controller_run_warns_about_app_only_options(settings, capture_logs):
     modes.resolve_mode(settings)
 
     assert any("--trigger-migrations, MLRUN_VERSION" in line for line in logs)
+
+
+def test_a_controller_run_needs_the_cluster_wide_release_list(settings, monkeypatch, recorder):
+    rec = recorder({"--all-namespaces": Result(1, "", "forbidden"), "list": Result(0, "[]")})
+    monkeypatch.setattr(helm_ops, "helm", rec)
+    monkeypatch.setattr(modes, "helm", rec)
+    settings.mode = "controller"
+    modes.resolve_mode(settings)
+
+    with pytest.raises(InstallerError):
+        modes.refuse_conflicting_releases(settings)
+
+
+@pytest.mark.parametrize(
+    ("controller_list", "version"),
+    [(Result(0, json.dumps([CONTROLLER])), "0.12.0"), (Result(1, "", "forbidden"), "")],
+)
+def test_an_app_user_without_a_cluster_list_reads_the_controller_namespace(
+    settings, monkeypatch, recorder, capture_logs, controller_list, version
+):
+    logs = capture_logs(modes)
+    rec = recorder(
+        {
+            "--all-namespaces": Result(1, "", "forbidden"),
+            "--namespace controller": controller_list,
+            "list": Result(0, "[]"),
+        }
+    )
+    monkeypatch.setattr(helm_ops, "helm", rec)
+    monkeypatch.setattr(modes, "helm", rec)
+
+    modes.refuse_conflicting_releases(app_settings(settings))
+
+    assert settings.controller_chart_version == version
+    assert any("version is unchecked" in line for line in logs) == (not version)
+
+
+@pytest.mark.parametrize(
+    ("values", "flag", "required"),
+    [
+        ({"spark-operator": {"enabled": False}}, False, False),
+        ({}, True, False),
+        ({}, False, True),
+    ],
+)
+def test_values_that_turn_spark_off_drop_its_controller_objects(
+    settings, monkeypatch, recorder, values, flag, required
+):
+    rec = recorder({"get": Result(1, "", "not found")})
+    monkeypatch.setattr(modes, "kubectl", rec)
+    app_settings(settings, mode_values=values, disable_spark=flag)
+
+    missing = modes.controller_objects_missing(settings)
+
+    assert ("crd/sparkapplications.sparkoperator.k8s.io" in missing) == required
+
+
+@pytest.mark.parametrize(("escalate", "checked"), [("yes", False), ("no", True)])
+def test_the_kafka_role_rights_are_checked_unless_the_user_may_escalate(
+    settings, monkeypatch, recorder, escalate, checked
+):
+    rec = recorder({"can-i escalate roles": Result(0, escalate), "can-i": Result(0, "yes")})
+    monkeypatch.setattr(modes, "kubectl", rec)
+    app_settings(settings, controller_in_this_run=True)
+
+    assert modes.validate_mode(settings)
+    assert rec.ran("can-i delete kafkatopics.kafka.strimzi.io") == checked
+
+
+def test_the_printed_helm_commands_pull_their_own_copy_of_the_mode_file(settings):
+    settings.mode, settings.ce_version = "app", "0.13.0"
+    settings.chart_ref = "mlrun-ce/mlrun-ce"
+    settings.mode_values_file = "/tmp/mlrun-ce-chart-x/mlrun-ce/non_admin_installation_values.yaml"
+
+    lines = helm_ops.plain_helm_equivalent(settings, helm_ops.build_helm_install_command(settings))
+
+    assert "helm pull mlrun-ce/mlrun-ce --untar --version 0.13.0" in lines
+    assert "--values mlrun-ce/non_admin_installation_values.yaml" in lines[-1]
+    assert "/tmp/mlrun-ce-chart-x" not in lines[-1]

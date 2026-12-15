@@ -506,6 +506,17 @@ def plain_helm_equivalent(settings: Settings, cmd: List[str]) -> List[str]:
     lines = []
     if not settings.chart_path:
         lines.append(shlex.join(["helm", "repo", "add", "mlrun-ce", settings.helm_repo_url]))
+    mode_file = settings.mode_values_file
+    if mode_file and not settings.chart_path:
+        # The installer's pulled copy is deleted on exit: pull one beside the user.
+        pull = ["helm", "pull", settings.chart_ref, "--untar"]
+        if settings.ce_version:
+            pull += ["--version", settings.ce_version]
+        elif settings.devel:
+            pull.append("--devel")
+        lines.append(shlex.join(pull))
+        local = f"mlrun-ce/{Path(mode_file).name}"
+        cmd = [local if arg == mode_file else arg for arg in cmd]
     lines.append(shlex.join(arg for arg in cmd if not arg.startswith("--dry-run")))
     return lines
 

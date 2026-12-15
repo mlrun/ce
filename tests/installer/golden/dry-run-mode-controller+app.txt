@@ -22,6 +22,7 @@ exit: 0
 ["helm", "list", "--all-namespaces", "--deployed", "--failed", "--pending", "--superseded", "--uninstalling", "-o", "json"]
 ["helm", "version", "--short"]
 ["kubectl", "get", "storageclass", "-o", "jsonpath={range .items[*]}{.metadata.name}{\"=\"}{.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class}{\"=\"}{.metadata.annotations.storageclass\\.beta\\.kubernetes\\.io/is-default-class}{\"\\n\"}{end}"]
+["kubectl", "auth", "can-i", "escalate", "roles", "--namespace", "controller"]
 ["kubectl", "auth", "can-i", "create", "deployments", "--namespace", "mlrun"]
 ["kubectl", "auth", "can-i", "create", "roles", "--namespace", "controller"]
 ["kubectl", "auth", "can-i", "create", "rolebindings", "--namespace", "controller"]
