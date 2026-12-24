@@ -24,6 +24,30 @@ CUDA_MODE="${2:-}"
 
 PINNED_CUDA_VERSION="12.8.1"
 PINNED_CUDNN_VERSION="9.8.0.87-1"
+PINNED_PIP_VERSION="26.3.1"
+SPARK_CONNECT_SERVER_JAR="spark-connect_2.13-4.2.0.jar"
+# Exact CUDA runtime package versions of the pinned CUDA base. The OS upgrade
+# must not move them.
+PINNED_CUDA_PACKAGES=(
+  cuda-libraries-12-8:12.8.1-1
+  cuda-cudart-12-8:12.8.90-1
+  cuda-compat-12-8:570.124.06-0ubuntu1
+  "libcudnn9-cuda-12:$PINNED_CUDNN_VERSION"
+)
+# Minimum Ubuntu package versions that fix the scanned CVEs.
+MIN_PACKAGE_VERSIONS=(
+  openssl:3.0.2-0ubuntu1.30
+  libssl3:3.0.2-0ubuntu1.30
+  libc6:2.35-0ubuntu3.19
+  libc-bin:2.35-0ubuntu3.19
+  locales:2.35-0ubuntu3.19
+  apt:2.4.15ubuntu0.1
+  libapt-pkg6.0:2.4.15ubuntu0.1
+  dbus:1.12.20-2ubuntu4.3
+  libdbus-1-3:1.12.20-2ubuntu4.3
+  libsqlite3-0:3.37.2-2ubuntu0.8
+  libbrotli1:1.0.9-2ubuntu0.1
+)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JAR_MANIFEST="$SCRIPT_DIR/jars-4.2.0.txt"
 
@@ -44,6 +68,12 @@ done < "$JAR_MANIFEST"
 
 run() {
   docker run --rm --platform linux/amd64 --entrypoint bash "$IMAGE" -c "$1"
+}
+
+# Prints "<package> <status> <version>" for each package, from one container.
+# Fails if any package is unknown to dpkg.
+package_status_versions() {
+  run "dpkg-query -W -f='\${Package} \${db:Status-Status} \${Version}\n' $*"
 }
 
 echo "==> [$IMAGE] linux/amd64 architecture"
@@ -97,6 +127,64 @@ echo "==> [$IMAGE] Python 3.11"
 python_version="$(run 'python3 --version 2>&1')"
 grep -q 'Python 3.11' <<<"$python_version" || { echo "FAIL: Python is not version 3.11: $python_version"; exit 1; }
 
+echo "==> [$IMAGE] pip $PINNED_PIP_VERSION"
+pip_module="$(run 'python3 -m pip --version 2>&1')"
+pip_command="$(run 'pip --version 2>&1')"
+[[ "$pip_module" == "pip $PINNED_PIP_VERSION from "* ]] || { echo "FAIL: pip is not version $PINNED_PIP_VERSION: $pip_module"; exit 1; }
+[[ "$pip_command" == "$pip_module" ]] || { echo "FAIL: pip and python3 -m pip differ: '$pip_command' vs '$pip_module'"; exit 1; }
+
+echo "==> [$IMAGE] patched OS packages"
+packages=()
+version_checks=""
+for entry in "${MIN_PACKAGE_VERSIONS[@]}"; do packages+=("${entry%%:*}"); done
+statuses="$(package_status_versions "${packages[@]}")" || { echo "FAIL: dpkg-query failed for: ${packages[*]}"; exit 1; }
+for entry in "${MIN_PACKAGE_VERSIONS[@]}"; do
+  package="${entry%%:*}"
+  minimum="${entry#*:}"
+  status="$(awk -v p="$package" '$1 == p {print $2}' <<<"$statuses")"
+  installed="$(awk -v p="$package" '$1 == p {print $3}' <<<"$statuses")"
+  [[ "$status" == "installed" ]] || { echo "FAIL: package $package is not installed: '$status'"; exit 1; }
+  version_checks+="dpkg --compare-versions '$installed' ge '$minimum' || { echo '$package $installed is older than $minimum'; exit 1; }; "
+done
+version_failure="$(run "$version_checks")" || { echo "FAIL: $version_failure"; exit 1; }
+
+echo "==> [$IMAGE] Spark Connect server JAR kept"
+run "test -f \$SPARK_HOME/jars/$SPARK_CONNECT_SERVER_JAR" || { echo "FAIL: missing jar $SPARK_CONNECT_SERVER_JAR"; exit 1; }
+
+echo "==> [$IMAGE] JVM app runs with spark.api.mode=connect"
+connect_status=0
+connect_output="$(docker run --rm --platform linux/amd64 --network none --hostname localhost \
+  --entrypoint bash "$IMAGE" -c '"$SPARK_HOME/bin/spark-submit" --master "local[1]" \
+    --conf spark.api.mode=connect --conf spark.ui.enabled=false \
+    --class org.apache.spark.examples.sql.SimpleTypedAggregator \
+    "$SPARK_HOME/examples/jars/spark-examples_2.13-4.2.0.jar"' 2>&1)" || connect_status=$?
+if [[ "$connect_status" -ne 0 ]] || ! grep -q 'running typed maximum' <<<"$connect_output"; then
+  echo "FAIL: spark.api.mode=connect JVM app failed (exit $connect_status):"
+  tail -n 30 <<<"$connect_output"
+  exit 1
+fi
+
+echo "==> [$IMAGE] PySpark job runs"
+pyspark_job='
+from pyspark.sql import SparkSession
+spark = SparkSession.builder.getOrCreate()
+try:
+    result = spark.sparkContext.parallelize([1, 2], 1).map(lambda x: x + 1).collect()
+    assert result == [2, 3], result
+    print("PYSPARK_OK", flush=True)
+finally:
+    spark.stop()
+'
+pyspark_status=0
+pyspark_output="$(docker run -i --rm --platform linux/amd64 --network none --hostname localhost \
+  --entrypoint bash "$IMAGE" -c 'cat > /tmp/check.py && exec "$SPARK_HOME/bin/spark-submit" --master "local[1]" --conf spark.ui.enabled=false /tmp/check.py' \
+  <<<"$pyspark_job" 2>&1)" || pyspark_status=$?
+if [[ "$pyspark_status" -ne 0 ]] || ! grep -q '^PYSPARK_OK$' <<<"$pyspark_output"; then
+  echo "FAIL: PySpark job failed (exit $pyspark_status):"
+  tail -n 30 <<<"$pyspark_output"
+  exit 1
+fi
+
 echo "==> [$IMAGE] spark home directory is writable"
 passwd_entry="$(run 'getent passwd spark')"
 grep -q ':/home/spark:' <<<"$passwd_entry" || { echo "FAIL: spark home is not /home/spark: '$passwd_entry'"; exit 1; }
@@ -131,6 +219,25 @@ if [[ "$CUDA_MODE" == "--cuda" ]]; then
 
   echo "==> [$IMAGE] cuDNN 9 libraries present"
   run 'ldconfig -p | grep -q libcudnn.so.9' || { echo "FAIL: libcudnn.so.9 not found"; exit 1; }
+
+  echo "==> [$IMAGE] CUDA runtime packages at the pinned versions"
+  cuda_packages=()
+  for entry in "${PINNED_CUDA_PACKAGES[@]}"; do cuda_packages+=("${entry%%:*}"); done
+  cuda_statuses="$(package_status_versions "${cuda_packages[@]}")" || { echo "FAIL: dpkg-query failed for: ${cuda_packages[*]}"; exit 1; }
+  for entry in "${PINNED_CUDA_PACKAGES[@]}"; do
+    package="${entry%%:*}"
+    expected="${entry#*:}"
+    status="$(awk -v p="$package" '$1 == p {print $2}' <<<"$cuda_statuses")"
+    installed="$(awk -v p="$package" '$1 == p {print $3}' <<<"$cuda_statuses")"
+    [[ "$status $installed" == "installed $expected" ]] || { echo "FAIL: expected $package installed $expected, got '$status $installed'"; exit 1; }
+  done
+  run 'ldconfig -p | grep -q libcudart.so.12' || { echo "FAIL: libcudart.so.12 not found"; exit 1; }
+
+  echo "==> [$IMAGE] Nsight Compute fully purged"
+  run 'test ! -e /opt/nvidia/nsight-compute' || { echo "FAIL: /opt/nvidia/nsight-compute is present"; exit 1; }
+  inventory="$(run "dpkg-query -W -f='\${db:Status-Abbrev} \${Package}\n'")" || { echo "FAIL: dpkg-query failed"; exit 1; }
+  nsight_packages="$(grep 'nsight-compute' <<<"$inventory" | grep -v '^un ' || true)"
+  [[ -z "$nsight_packages" ]] || { echo "FAIL: Nsight Compute packages not purged:"; echo "$nsight_packages"; exit 1; }
 
   echo "==> [$IMAGE] NVIDIA_VISIBLE_DEVICES=all"
   visible_devices="$(docker inspect "$IMAGE" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^NVIDIA_VISIBLE_DEVICES=' || true)"
