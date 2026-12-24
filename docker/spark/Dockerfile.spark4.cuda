@@ -40,9 +40,13 @@ RUN groupadd --system --gid=${spark_uid} spark && \
 # Packages the upstream Spark image provides and the CUDA base does not.
 # `locales` is one of them: the CUDA base generates only C and C.utf8, so
 # en_US.UTF-8 has to be generated here for the locale ENV below to be valid.
+# Nsight Compute, a profiler the CUDA base ships, is purged: Spark does not
+# need it, and its bundled Go binaries carry known CVEs.
 RUN set -ex; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
+    apt-get purge -y cuda-nsight-compute-12-8 nsight-compute-2025.1.1; \
+    rm -rf /opt/nvidia/nsight-compute; \
     apt-get install -y --no-install-recommends \
         gnupg2 bash tini libc6 libpam-modules \
         krb5-user libnss3 procps net-tools gosu libnss-wrapper libjemalloc2 \

@@ -55,11 +55,15 @@ the CE source commit.
 The Spark 4 images target `linux/amd64` and use Spark 4.2.0, Scala 2.13,
 Hadoop 3.5.0, Temurin 25.0.4+7, and Python 3.11:
 
-- `spark-app:4.2.0-scala2.13-java25-ubuntu-1` uses the digest-pinned Spark
+- `spark-app:4.2.0-scala2.13-java25-ubuntu-2` uses the digest-pinned Spark
   base configured by `SPARK4_BASE_IMAGE` in the Makefile.
-- `spark-app-cuda:4.2.0-scala2.13-java25-ubuntu-1` copies Spark and Java from
+- `spark-app-cuda:4.2.0-scala2.13-java25-ubuntu-2` copies Spark and Java from
   that base into the digest-pinned `SPARK4_CUDA_BASE_IMAGE` (CUDA 12.8.1,
   cuDNN 9.8.0.87-1).
+
+To reduce known CVEs, the build upgrades OS packages from the Ubuntu archive
+only, not from the NVIDIA repository, so CUDA stays at the pinned version. It
+also pins pip to 26.3.1 and purges Nsight Compute from the CUDA image.
 
 Both images install the connector artifacts listed in
 `scripts/jars-4.2.0.txt`: Hadoop 3.5.0 connectors for S3A, ABFS, and GCS,
@@ -87,7 +91,7 @@ MLRun selects the CPU repository and tag through `MLRUN_SPARK_APP_IMAGE` and
 `MLRUN_SPARK_APP_IMAGE_TAG`, and derives the CUDA repository by appending
 `-cuda`. mlefi resolves both repositories and extracts the Spark version from
 the tag with `^(.+?)-scala.*$`; for example,
-`4.2.0-scala2.13-java25-ubuntu-1` yields `4.2.0`. These recipes do not change
+`4.2.0-scala2.13-java25-ubuntu-2` yields `4.2.0`. These recipes do not change
 the configured defaults.
 
 ### Build
@@ -107,16 +111,19 @@ for both pinned base-image digests.
 make validate-spark4-all
 ```
 
-The validators check Spark, Scala, Java, Hadoop, Python, the connector
-inventory, image metadata, and CUDA metadata. The aggregate target also checks
-CPU/CUDA environment parity and compares every `$SPARK_HOME/jars` entry by
+The validators check Spark, Scala, Java, Hadoop, Python, pip, the connector
+inventory, image metadata, and CUDA metadata. They also check the patched OS
+package versions, the absence of Nsight Compute, that the CUDA runtime
+packages stay at the base image's versions, and that a local PySpark job and
+a JVM job with `spark.api.mode=connect` run. The aggregate target also checks CPU/CUDA
+environment parity and compares every top-level JAR in `$SPARK_HOME/jars` by
 SHA-256. It does not authenticate to AWS, Azure, or GCP services.
 
 ### Publish (manual, JFrog)
 
 Publication is manual. First check that neither
-`spark-app:4.2.0-scala2.13-java25-ubuntu-1` nor
-`spark-app-cuda:4.2.0-scala2.13-java25-ubuntu-1` already exists in
+`spark-app:4.2.0-scala2.13-java25-ubuntu-2` nor
+`spark-app-cuda:4.2.0-scala2.13-java25-ubuntu-2` already exists in
 `mckinsey-ig4-next-gen-docker-local.jfrog.io`. Never overwrite an existing
 immutable tag.
 
@@ -125,13 +132,13 @@ make REGISTRY=mckinsey-ig4-next-gen-docker-local.jfrog.io build-spark4-all
 make REGISTRY=mckinsey-ig4-next-gen-docker-local.jfrog.io validate-spark4-all
 
 docker login mckinsey-ig4-next-gen-docker-local.jfrog.io
-docker push mckinsey-ig4-next-gen-docker-local.jfrog.io/spark-app:4.2.0-scala2.13-java25-ubuntu-1
-docker push mckinsey-ig4-next-gen-docker-local.jfrog.io/spark-app-cuda:4.2.0-scala2.13-java25-ubuntu-1
+docker push mckinsey-ig4-next-gen-docker-local.jfrog.io/spark-app:4.2.0-scala2.13-java25-ubuntu-2
+docker push mckinsey-ig4-next-gen-docker-local.jfrog.io/spark-app-cuda:4.2.0-scala2.13-java25-ubuntu-2
 
 docker inspect --format '{{index .RepoDigests 0}}' \
-  mckinsey-ig4-next-gen-docker-local.jfrog.io/spark-app:4.2.0-scala2.13-java25-ubuntu-1
+  mckinsey-ig4-next-gen-docker-local.jfrog.io/spark-app:4.2.0-scala2.13-java25-ubuntu-2
 docker inspect --format '{{index .RepoDigests 0}}' \
-  mckinsey-ig4-next-gen-docker-local.jfrog.io/spark-app-cuda:4.2.0-scala2.13-java25-ubuntu-1
+  mckinsey-ig4-next-gen-docker-local.jfrog.io/spark-app-cuda:4.2.0-scala2.13-java25-ubuntu-2
 ```
 
 Record both repository digests, then pull each image back by digest and

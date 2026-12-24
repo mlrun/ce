@@ -21,14 +21,19 @@ export DEBIAN_FRONTEND=noninteractive
 JAR_MANIFEST="${1:?usage: ce-customize-spark4.sh <jar-manifest>}"
 
 apt-get update
+# Apply Ubuntu security updates. Only /etc/apt/sources.list (the Ubuntu
+# archive) is read, so the NVIDIA repository in sources.list.d cannot move the
+# CUDA base off its pinned CUDA version. Revisit if a base image moves its
+# Ubuntu sources into sources.list.d.
+apt-get -o Dir::Etc::SourceParts=/dev/null upgrade -y
 apt-get install -y --no-install-recommends software-properties-common curl ca-certificates gnupg
 add-apt-repository -y ppa:deadsnakes/ppa
 apt-get update
 apt-get install -y python3.11 python3.11-distutils git
 rm -rf /var/lib/apt/lists/*
 
-curl https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
-python3.11 /tmp/get-pip.py
+curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
+python3.11 /tmp/get-pip.py pip==26.3.1
 rm -f /tmp/get-pip.py
 
 while read -r line || [ -n "$line" ]; do
