@@ -34,6 +34,8 @@ EXAMPLES_URL = "https://github.com/mlrun/ce/blob/development/scripts/"
 SCHEMA: Dict = {
     "installer": {
         "kubeContext": str,
+        "mode": str,
+        "controllerNamespace": str,
         "namespace": str,
         "releaseName": str,
         "externalHostAddress": str,
@@ -92,6 +94,8 @@ FLAG_KEYS = {
     "--enable-otel-instrumentation": "otel.instrumentation",
     "--local-registry": "localRegistry.enabled",
     "--kube-context": "kubeContext",
+    "--mode": "mode",
+    "--controller-namespace": "controllerNamespace",
     "--ce-version": "chartSource.chartVersion",
     "--chart-path": "chartSource.chartPath",
     "--update-dependencies": "chartSource.updateDependencies",
@@ -254,6 +258,9 @@ def load_config(settings: Settings) -> None:
     cfg_kube_context = cfg(data, "installer", "kubeContext")
     if not settings.kube_context and cfg_kube_context:
         settings.kube_context = cfg_kube_context
+    for attr, key in (("mode", "mode"), ("controller_namespace", "controllerNamespace")):
+        if not getattr(settings, attr) and cfg(data, "installer", key):
+            setattr(settings, attr, cfg(data, "installer", key))
 
     if not settings.ingress_controller_service:
         settings.ingress_controller_service = cfg(

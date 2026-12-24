@@ -96,16 +96,18 @@ Check with `kubectl --context <ctx> get nodes -o wide`. Then ask how users will 
 Cluster checks:
 - `kubectl get storageclass` must show a `(default)`. The installer blocks without one;
   suggest local-path, as in `charts/mlrun-ce/README.md`.
-- `kubectl auth can-i create customresourcedefinitions`. Without it, an admin first installs
-  the cluster-scoped parts with `charts/mlrun-ce/admin_installation_values.yaml`, then the user
-  installs with `-f charts/mlrun-ce/non_admin_installation_values.yaml` (or
-  `non_admin_cluster_ip_installation_values.yaml`) plus `--config`, so the secret is still
-  created ([Precedence](../../../scripts/README.md#precedence)). Not tested with the installer;
-  say so.
-- One MLRun CE release per cluster ([Known issues](../../../scripts/README.md#known-issues)).
-  On a shared cluster, check `helm list -A`. If a CE release runs in another namespace, stop and
-  ask the user whether to use that namespace or remove it first: the installer refuses to
-  install beside it ([Upgrading](../../../scripts/README.md#upgrading)).
+- `kubectl auth can-i create customresourcedefinitions`. Without it, the user cannot install
+  `full` or the controller. Ask whether one person installs everything or a cluster admin
+  installs the controller and teams install their own namespaces
+  ([Multi-namespace install](../../../scripts/README.md#multi-namespace-install)):
+  - one admin, controller and the first namespace: `--mode controller+app`;
+  - an admin, controller only: `--mode controller` (default namespace `controller`,
+    `--controller-namespace` to change it);
+  - a team, its own namespace: `NAMESPACE=<ns> RELEASE_NAME=<unique> --mode app --config ...`.
+    The installer checks the controller is present and the user's rights before it writes.
+- `helm list -A` on a shared cluster. A `full` release allows nothing beside it: stop and
+  ask the user whether to use that namespace or remove it first
+  ([Upgrading](../../../scripts/README.md#upgrading)). Beside a controller, use `--mode app`.
 
 ## 4. Registry and secret
 

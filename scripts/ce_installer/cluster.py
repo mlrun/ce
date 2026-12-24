@@ -33,8 +33,12 @@ DRY_RUN_REGISTRY_URL = "dry-run.invalid/registry"
 
 
 def ensure_namespace(settings: Settings) -> None:
-    if kubectl(settings, "get", "namespace", settings.namespace).ok:
+    found = kubectl(settings, "get", "namespace", settings.namespace)
+    if found.ok:
         log_info(f"Namespace '{settings.namespace}' already exists")
+    elif "forbidden" in found.err.lower():
+        # A namespace-only user can't look it up; an admin made it for them.
+        log_info(f"Can't look up namespace '{settings.namespace}'; assuming it exists")
     elif settings.dry_run:
         log_info(f"Dry-run: would create namespace '{settings.namespace}'")
     else:

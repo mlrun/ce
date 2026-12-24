@@ -141,7 +141,8 @@ def value_changes(settings: Settings) -> List[dict]:
         return []
     flags = build_set_flags(settings) + migration_set_flags(settings)
     ours = merge_values(settings.kept_installer_values, set_flags_to_values(flags))
-    new = merge_values(_values_file_contents(settings), ours)
+    # helm gets the mode file before the user's -f, so it is part of what this run sets
+    new = merge_values(merge_values(settings.mode_values, _values_file_contents(settings)), ours)
     before, after = flatten_values(settings.previous_values), flatten_values(new)
     changes = []
     for key in sorted(set(before) | set(after)):

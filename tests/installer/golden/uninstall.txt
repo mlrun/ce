@@ -3,6 +3,7 @@ exit: 0
 ["helm", "version", "--short"]
 ["kubectl", "cluster-info"]
 ["docker", "info"]
+["helm", "get", "values", "mlrun-ce", "--namespace", "mlrun", "-o", "json"]
 ["helm", "status", "mlrun-ce", "--namespace", "mlrun"]
 ["helm", "list", "--namespace", "mlrun", "--deployed", "--failed", "--pending", "--superseded", "--uninstalling", "-o", "json"]
 ["helm", "uninstall", "mlrun-ce", "--namespace", "mlrun", "--timeout", "960s"]

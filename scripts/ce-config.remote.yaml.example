@@ -17,6 +17,10 @@ installer:
   # The kubeconfig context of the remote cluster; name it rather than relying on whichever
   # context is current (KUBE_CONTEXT).
   kubeContext: my-remote-cluster
+  # full = one release; controller / app / controller+app = a multi-namespace install,
+  # see "Multi-namespace install" in scripts/README.md (INSTALL_MODE)
+  mode: full
+  controllerNamespace: controller   # the controller release's namespace (CONTROLLER_NAMESPACE)
   namespace: mlrun             # NAMESPACE
   releaseName: mlrun-ce        # RELEASE_NAME
   # The address users reach the NodePorts or Ingress hosts on: a node IP, a load balancer

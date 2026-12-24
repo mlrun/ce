@@ -78,6 +78,8 @@ INSTALLER_ENV_VARS = (
     "NON_INTERACTIVE",
     "TRIGGER_MIGRATIONS",
     "CONFIG_FILE",
+    "INSTALL_MODE",
+    "CONTROLLER_NAMESPACE",
     "CI",
     # Set by isolate_helm_repo_config straight into os.environ; listing them here has
     # monkeypatch remove them again after every test.
